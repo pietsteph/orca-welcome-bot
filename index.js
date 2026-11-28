@@ -13,7 +13,7 @@ const pendingWelcome = new Map();
 
 // Pengaturan jeda tetap: 3 menit (dalam milidetik)
 // Ubah angka 3 sesuai kebutuhan (misal: 2 untuk 2 menit, 5 untuk 5 menit)
-const WELCOME_DELAY = 1 * 60 * 1000;
+const WELCOME_DELAY = 3 * 60 * 1000;
 
 wa.create({
     sessionId: "WELCOME_BOT",
@@ -122,8 +122,7 @@ Tim Admin ORCA 🫍`;
         // 1. Tandai chat grup sudah dibaca (pengganti simulateTyping)
         await client.sendSeen(chatId);
 
-        // 2. Beri jeda alami 3 detik sebelum mengirim teks sambutan
-        await sleep(3000);
+        // 2. Kirim teks sambutan
         await client.sendTextWithMentions(chatId, welcomeMessage);
 
         // 3. Beri jeda 2 detik sebelum mengirim gambar banner
