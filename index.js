@@ -24,6 +24,7 @@ const WELCOME_DELAY = process.env.WELCOME_DELAY_MINUTES * 60 * 1000;
 
 wa.create({
     sessionId: "WELCOME_BOT",
+    executablePath: process.env.PUPPETEER_EXECUTABLE_PATH || undefined,
     multiDevice: true,
     authTimeout: 60,
     blockCrashLogs: true,
@@ -32,6 +33,11 @@ wa.create({
     logConsole: false,
     popup: false,
     qrTimeout: 0,
+    chromiumArgs: [
+        '--no-sandbox',
+        '--disable-setuid-sandbox',
+        '--disable-dev-shm-usage'
+    ]
 }).then(client => start(client));
 
 async function start(client) {
