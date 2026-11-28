@@ -3,6 +3,13 @@ const wa = require('@open-wa/wa-automate');
 const fs = require('fs');
 const path = require('path');
 
+// Restore file sesi dari Environment Variable jika belum ada di disk
+const sessionFilePath = path.join(__dirname, 'WELCOME_BOT.data.json');
+if (process.env.SESSION_DATA_JSON && !fs.existsSync(sessionFilePath)) {
+    fs.writeFileSync(sessionFilePath, process.env.SESSION_DATA_JSON, 'utf8');
+    console.log('File sesi WELCOME_BOT.data.json berhasil dipulihkan dari Environment Variable.');
+}
+
 const TARGET_GROUPS = (process.env.TARGET_GROUP_ID || '')
     .split(',')
     .map(id => id.trim())
@@ -13,7 +20,7 @@ const pendingWelcome = new Map();
 
 // Pengaturan jeda tetap: 3 menit (dalam milidetik)
 // Ubah angka 3 sesuai kebutuhan (misal: 2 untuk 2 menit, 5 untuk 5 menit)
-const WELCOME_DELAY = 3 * 60 * 1000;
+const WELCOME_DELAY = process.env.WELCOME_DELAY_MINUTES * 60 * 1000;
 
 wa.create({
     sessionId: "WELCOME_BOT",
@@ -135,3 +142,16 @@ Tim Admin ORCA 🫍`;
         console.error(`[${chatId}] Gagal mengirim pesan sambutan:`, error);
     }
 }
+
+const express = require('express');
+const app = express();
+const port = process.env.PORT;
+
+app.listen(port, () => {
+    console.log(`Listening on port ${port}`);
+});
+
+app.get('/health', (req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ status: 'ok', uptime: process.uptime() }));
+});
