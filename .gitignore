@@ -1,0 +1,6 @@
+node_modules/
+.env
+*.data.json
+_IGNORE_*
+.DS_Store
+EOF
