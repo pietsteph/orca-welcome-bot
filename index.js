@@ -2,6 +2,9 @@ require('dotenv').config();
 const wa = require('@open-wa/wa-automate');
 const fs = require('fs');
 const path = require('path');
+const express = require('express');
+const app = express();
+const port = process.env.PORT;
 
 // Restore file sesi dari Environment Variable jika belum ada di disk
 const sessionFilePath = path.join(__dirname, 'WELCOME_BOT.data.json');
@@ -22,6 +25,19 @@ const pendingWelcome = new Map();
 // Ubah angka 3 sesuai kebutuhan (misal: 2 untuk 2 menit, 5 untuk 5 menit)
 const WELCOME_DELAY = process.env.WELCOME_DELAY_MINUTES * 60 * 1000;
 
+let waClient = null;
+
+app.get('/health', (req, res) => {
+    res.status(200).json({
+        web: 'ok',
+        openwa: waClient ? 'ready' : 'connecting'
+    });
+});
+
+app.listen(port, '0.0.0.0', () => {
+    console.log(`Health check server listening on 0.0.0.0:${port}`);
+});
+
 wa.create({
     sessionId: "WELCOME_BOT",
     executablePath: process.env.PUPPETEER_EXECUTABLE_PATH || undefined,
@@ -38,7 +54,12 @@ wa.create({
         '--disable-setuid-sandbox',
         '--disable-dev-shm-usage'
     ]
-}).then(client => start(client));
+}).then(client => {
+    waClient = client; // Isi variabel global setelah siap
+    start(client);
+}).catch(err => {
+    console.error('Gagal inisialisasi WA:', err);
+});
 
 async function start(client) {
     console.log('Bot siap! Mengambil daftar grup...\n');
@@ -148,16 +169,3 @@ Tim Admin ORCA 🫍`;
         console.error(`[${chatId}] Gagal mengirim pesan sambutan:`, error);
     }
 }
-
-const express = require('express');
-const app = express();
-const port = process.env.PORT;
-
-app.listen(port, () => {
-    console.log(`Listening on port ${port}`);
-});
-
-app.get('/health', (req, res) => {
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ status: 'ok', uptime: process.uptime() }));
-});

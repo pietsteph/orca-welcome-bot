@@ -1,6 +1,7 @@
 node_modules/
 .env
 *.data.json
+*.data.json.rejected
 _IGNORE_*
 .DS_Store
 EOF
