@@ -49,10 +49,20 @@ wa.create({
     logConsole: false,
     popup: false,
     qrTimeout: 0,
+    cacheEnabled: false,
     chromiumArgs: [
         '--no-sandbox',
         '--disable-setuid-sandbox',
-        '--disable-dev-shm-usage'
+        '--disable-dev-shm-usage',
+        '--disable-gpu',
+        '--no-zygote',
+        '--single-process',
+        '--disable-extensions',
+        '--disable-background-networking',
+        '--disable-sync',
+        '--disable-default-apps',
+        '--mute-audio',
+        '--js-flags=--max-old-space-size=256'
     ]
 }).then(client => {
     waClient = client; // Isi variabel global setelah siap

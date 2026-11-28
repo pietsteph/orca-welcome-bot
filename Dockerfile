@@ -29,4 +29,4 @@ RUN npm install --omit=dev
 COPY . .
 
 # Jalankan bot
-CMD ["node", "index.js"]
+CMD ["node", "--max-old-space-size=200", "index.js"]
