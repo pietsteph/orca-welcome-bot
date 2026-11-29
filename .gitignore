@@ -5,3 +5,4 @@ node_modules/
 _IGNORE_*
 .DS_Store
 EOF
+auth_info_baileys/

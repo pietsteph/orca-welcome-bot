@@ -1,144 +1,161 @@
-require('dotenv').config();
-const wa = require('@open-wa/wa-automate');
-const fs = require('fs');
-const path = require('path');
-const express = require('express');
-const app = express();
-const port = process.env.PORT;
+import makeWASocket, {
+    useMultiFileAuthState,
+    DisconnectReason,
+    fetchLatestBaileysVersion
+} from '@whiskeysockets/baileys';
+import pino from 'pino';
+import express from 'express';
+import QRCode from 'qrcode';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import 'dotenv/config';
 
-// Restore file sesi dari Environment Variable jika belum ada di disk
-const sessionFilePath = path.join(__dirname, 'WELCOME_BOT.data.json');
-if (process.env.SESSION_DATA_JSON && !fs.existsSync(sessionFilePath)) {
-    fs.writeFileSync(sessionFilePath, process.env.SESSION_DATA_JSON, 'utf8');
-    console.log('File sesi WELCOME_BOT.data.json berhasil dipulihkan dari Environment Variable.');
-}
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
+// Konfigurasi dari .env
 const TARGET_GROUPS = (process.env.TARGET_GROUP_ID || '')
     .split(',')
     .map(id => id.trim())
     .filter(Boolean);
+const DELAY_MS = (Number(process.env.WELCOME_DELAY_MINUTES) || 3) * 60 * 1000;
+const PORT = process.env.PORT || 10000;
+const BASE_URL = process.env.RENDER_EXTERNAL_URL || `http://localhost:${PORT}`;
+const AUTH_FOLDER = path.join(__dirname, 'auth_info_baileys');
 
-// Menyimpan daftar member baru sementara per grup
-const pendingWelcome = new Map();
+// Restore sesi dari Environment Variable (opsional untuk Render jika sesi di-encode Base64)
+if (process.env.BAILEYS_CREDS_BASE64 && !fs.existsSync(AUTH_FOLDER)) {
+    fs.mkdirSync(AUTH_FOLDER, { recursive: true });
+    const credsJson = Buffer.from(process.env.BAILEYS_CREDS_BASE64, 'base64').toString('utf-8');
+    fs.writeFileSync(path.join(AUTH_FOLDER, 'creds.json'), credsJson);
+    console.log('Sesi creds.json berhasil di-restore dari Environment Variable.');
+}
 
-// Pengaturan jeda tetap: 3 menit (dalam milidetik)
-// Ubah angka 3 sesuai kebutuhan (misal: 2 untuk 2 menit, 5 untuk 5 menit)
-const WELCOME_DELAY = process.env.WELCOME_DELAY_MINUTES * 60 * 1000;
+// State global untuk HTTP server & batching
+let waConnected = false;
+let latestQrDataUrl = null;
+const pendingBatches = new Map(); // groupId -> { members: Set<string>, timer: NodeJS.Timeout }
 
-let waClient = null;
+// 1. Jalankan Express Server lebih dulu agar Render langsung mendeteksi port terbuka
+const app = express();
 
 app.get('/health', (req, res) => {
     res.status(200).json({
         web: 'ok',
-        openwa: waClient ? 'ready' : 'connecting'
+        baileys: waConnected ? 'ready' : 'connecting',
+        memoryMB: Math.round(process.memoryUsage().rss / 1024 / 1024)
     });
 });
 
-app.listen(port, '0.0.0.0', () => {
-    console.log(`Health check server listening on 0.0.0.0:${port}`);
-});
-
-wa.create({
-    sessionId: "WELCOME_BOT",
-    executablePath: process.env.PUPPETEER_EXECUTABLE_PATH || undefined,
-    multiDevice: true,
-    authTimeout: 60,
-    blockCrashLogs: true,
-    disableSpins: true,
-    headless: true,
-    logConsole: false,
-    popup: false,
-    qrTimeout: 0,
-    cacheEnabled: false,
-    chromiumArgs: [
-        '--no-sandbox',
-        '--disable-setuid-sandbox',
-        '--disable-dev-shm-usage',
-        '--disable-gpu',
-        '--no-zygote',
-        '--single-process',
-        '--disable-extensions',
-        '--disable-background-networking',
-        '--disable-sync',
-        '--disable-default-apps',
-        '--mute-audio',
-        '--js-flags=--max-old-space-size=256'
-    ]
-}).then(client => {
-    waClient = client; // Isi variabel global setelah siap
-    start(client);
-}).catch(err => {
-    console.error('Gagal inisialisasi WA:', err);
-});
-
-async function start(client) {
-    console.log('Bot siap! Mengambil daftar grup...\n');
-
-    // Ambil semua chat, lalu filter khusus grup saja
-    const allChats = await client.getAllChats();
-    const groups = allChats.filter(chat => chat.isGroup || chat.id.endsWith('@g.us'));
-    
-    console.log('=== DAFTAR GRUP BOT ===');
-    groups.forEach((group, index) => {
-        console.log(`${index + 1}. Nama: ${group.name}`);
-        console.log(`   ID  : ${group.id}`);
-        console.log('-----------------------');
-    });
-
-    console.log('Current group ids', TARGET_GROUPS);
-
-    client.onGlobalParticipantsChanged(async (event) => {
-        if (event.action === 'add' || event.action === 'invite') {
-            const chatId = event.chat;
-
-            // Abaikan jika grup tidak terdaftar di TARGET_GROUP_ID (.env)
-            if (!TARGET_GROUPS.includes(chatId)) return;
-
-            const newMemberId = event.who;
-
-            const botNumber = await client.getHostNumber();
-            if (newMemberId.includes(botNumber)) return;
-
-            handleNewMember(client, chatId, newMemberId);
-        }
-    });
-}
-
-function handleNewMember(client, chatId, memberId) {
-    if (!pendingWelcome.has(chatId)) {
-        console.log(`[${chatId}] Member baru terdeteksi. Menunggu ${WELCOME_DELAY / 60000} menit...`);
-
-        const timer = setTimeout(async () => {
-            await sendBatchWelcome(client, chatId);
-        }, WELCOME_DELAY);
-
-        pendingWelcome.set(chatId, {
-            members: [memberId],
-            timer: timer
-        });
-    } else {
-        const groupData = pendingWelcome.get(chatId);
-        
-        if (!groupData.members.includes(memberId)) {
-            groupData.members.push(memberId);
-            console.log(`[${chatId}] Menambahkan ${memberId} ke antrean. Total antrean: ${groupData.members.length}`);
-        }
+app.get('/qr', (req, res) => {
+    if (waConnected) {
+        return res.send('<h3>ORCA Bot sudah terhubung ke WhatsApp!</h3>');
     }
-}
+    if (!latestQrDataUrl) {
+        return res.send('<h3>QR Code belum siap, refresh halaman ini dalam 3 detik...</h3>');
+    }
+    res.send(`
+        <div style="text-align:center; font-family:sans-serif; margin-top:40px;">
+            <h2>Scan QR Code ORCA Bot (Baileys)</h2>
+            <img src="${latestQrDataUrl}" style="width:300px; height:300px;" />
+        </div>
+    `);
+});
 
-// Helper function untuk membuat jeda waktu (dalam milidetik)
-const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Server aktif di 0.0.0.0:${PORT} (Target grup: ${TARGET_GROUPS.join(', ')})`);
+});
 
-async function sendBatchWelcome(client, chatId) {
-    const groupData = pendingWelcome.get(chatId);
-    if (!groupData || groupData.members.length === 0) return;
+// 2. Fungsi utama koneksi Baileys
+async function connectToWhatsApp() {
+    const { state, saveCreds } = await useMultiFileAuthState(AUTH_FOLDER);
+    const { version } = await fetchLatestBaileysVersion();
 
-    pendingWelcome.delete(chatId);
+    const sock = makeWASocket({
+        version,
+        logger: pino({ level: 'silent' }),
+        auth: state,
+        printQRInTerminal: false,
+        browser: ['ORCA Bot', 'Chrome', '1.0.0']
+    });
 
-    const members = groupData.members;
-    const mentionsText = members.map(id => `@${id.split('@')[0]}`).join(' ');
+    sock.ev.on('creds.update', saveCreds);
 
-    const welcomeMessage = 
+    // Pantau status koneksi & tangkap QR code
+    sock.ev.on('connection.update', async (update) => {
+        const { connection, lastDisconnect, qr } = update;
+
+        if (qr) {
+            latestQrDataUrl = await QRCode.toDataURL(qr);
+            console.log(`QR Code baru siap! Buka ${BASE_URL}/qr untuk scan.`);
+        }
+
+        if (connection === 'close') {
+            waConnected = false;
+            const statusCode = lastDisconnect?.error?.output?.statusCode;
+            const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
+            console.log(`Koneksi terputus (code: ${statusCode}). Reconnect: ${shouldReconnect}`);
+            if (shouldReconnect) {
+                setTimeout(connectToWhatsApp, 3000);
+            }
+        } else if (connection === 'open') {
+            waConnected = true;
+            latestQrDataUrl = null;
+            console.log('ORCA Bot berhasil terhubung ke WhatsApp!');
+        }
+    });
+
+    // Deteksi member baru masuk grup
+    sock.ev.on('group-participants.update', async (event) => {
+        console.log('DEBUG EVENT GRUP:', JSON.stringify(event));
+        const { id: groupId, participants, action } = event;
+
+        if (action !== 'add') return;
+        if (TARGET_GROUPS.length > 0 && !TARGET_GROUPS.includes(groupId)) return;
+
+        const isReset = pendingBatches.has(groupId);
+        if (!isReset) {
+            pendingBatches.set(groupId, {
+                members: new Set(),
+                timer: null
+            });
+        }
+
+        const batch = pendingBatches.get(groupId);
+        participants.forEach(p => {
+            const jid = typeof p === 'string'
+                ? p
+                : (p?.phoneNumber || p?.id || '');
+            if (typeof jid === 'string' && jid.includes('@')) {
+                batch.members.add(jid);
+            }
+        });
+
+        // Reset timer agar semua member yang masuk berdekatan digabung dalam 1 pesan
+        if (batch.timer) clearTimeout(batch.timer);
+
+        const delayMinutes = (DELAY_MS / 60000).toFixed(1).replace(/\.0$/, '');
+        const sendTime = new Date(Date.now() + DELAY_MS).toLocaleTimeString('id-ID', {
+            timeZone: 'Asia/Jakarta',
+            hour12: false
+        });
+
+        console.log(
+            `[WAITING] ${isReset ? 'Timer di-reset!' : 'Mulai antrean:'} ${batch.members.size} member di ${groupId}. Menunggu ${delayMinutes} menit (estimasi kirim: ${sendTime} WIB)...`
+        );
+
+        batch.timer = setTimeout(async () => {
+            const jidList = Array.from(batch.members);
+            pendingBatches.delete(groupId);
+
+            if (jidList.length === 0) return;
+
+            const mentionsText = jidList
+                .map(jid => `@${jid.split('@')[0]}`)
+                .join(', ');
+
+            const welcomeMessage = 
 `*#Buku Tamu New Member ORCA#*
 
 Welcome Om/Tante ${mentionsText}
@@ -158,24 +175,28 @@ Welcome di kawanan ORCA, dan siapkan energimu untuk terlibat di serunya agenda k
 Regards,
 Tim Admin ORCA 🫍`;
 
-    const bannerCaption = 'berikut tutorial pengisian member tag 🙏🏻';
+            const bannerCaption = 'berikut tutorial pengisian member tag 🙏🏻';
+            const bannerPath = path.join(__dirname, 'welcome-banner.jpg');
 
-    const imagePath = path.join(__dirname, 'welcome-banner.jpg');
+            try {
+                await sock.sendMessage(groupId, {
+                    text: welcomeMessage,
+                    mentions: jidList
+                });
 
-    try {
-        // 1. Tandai chat grup sudah dibaca (pengganti simulateTyping)
-        await client.sendSeen(chatId);
-
-        // 2. Kirim teks sambutan
-        await client.sendTextWithMentions(chatId, welcomeMessage);
-
-        // 3. Beri jeda 2 detik sebelum mengirim gambar banner
-        await sleep(2000);
-        await client.sendImage(chatId, imagePath, 'welcome-banner.jpg', { caption: bannerCaption });
-
-        console.log(`[${chatId}] Berhasil mengirim welcome message & banner untuk ${members.length} member.`);
-    } catch (error) {
-        // Pastikan status mengetik dimatikan jika terjadi error di tengah jalan
-        console.error(`[${chatId}] Gagal mengirim pesan sambutan:`, error);
-    }
+                if (fs.existsSync(bannerPath)) {
+                    await sock.sendMessage(groupId, {
+                        image: fs.readFileSync(bannerPath),
+                        caption: bannerCaption,
+                        mentions: jidList
+                    });
+                }
+                console.log(`Welcome terkirim ke ${jidList.length} member di ${groupId}`);
+            } catch (err) {
+                console.error('Gagal mengirim pesan welcome:', err);
+            }
+        }, DELAY_MS);
+    });
 }
+
+connectToWhatsApp();
