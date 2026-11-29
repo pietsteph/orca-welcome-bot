@@ -114,11 +114,13 @@ async function connectToWhatsApp() {
         if (action !== 'add') return;
         if (TARGET_GROUPS.length > 0 && !TARGET_GROUPS.includes(groupId)) return;
 
-        const isReset = pendingBatches.has(groupId);
-        if (!isReset) {
+        const isNewBatch = !pendingBatches.has(groupId);
+        const sendAt = isNewBatch ? Date.now() + DELAY_MS : pendingBatches.get(groupId).sendAt;
+
+        if (isNewBatch) {
             pendingBatches.set(groupId, {
                 members: new Set(),
-                timer: null
+                sendAt
             });
         }
 
@@ -132,28 +134,36 @@ async function connectToWhatsApp() {
             }
         });
 
-        // Reset timer agar semua member yang masuk berdekatan digabung dalam 1 pesan
-        if (batch.timer) clearTimeout(batch.timer);
-
-        const delayMinutes = (DELAY_MS / 60000).toFixed(1).replace(/\.0$/, '');
-        const sendTime = new Date(Date.now() + DELAY_MS).toLocaleTimeString('id-ID', {
+        const sendTimeStr = new Date(sendAt).toLocaleTimeString('id-ID', {
             timeZone: 'Asia/Jakarta',
             hour12: false
         });
 
+        if (!isNewBatch) {
+            const remainingSec = Math.max(1, Math.round((sendAt - Date.now()) / 1000));
+            console.log(
+                `[WAITING] Member ditambahkan ke batch aktif (total: ${batch.members.size} member). Sisa waktu tunggu: ${remainingSec} detik (kirim tetap pukul ${sendTimeStr} WIB)...`
+            );
+            return;
+        }
+
+        const delayMinutes = (DELAY_MS / 60000).toFixed(1).replace(/\.0$/, '');
         console.log(
-            `[WAITING] ${isReset ? 'Timer di-reset!' : 'Mulai antrean:'} ${batch.members.size} member di ${groupId}. Menunggu ${delayMinutes} menit (estimasi kirim: ${sendTime} WIB)...`
+            `[WAITING] Mulai batch baru: ${batch.members.size} member di ${groupId}. Menunggu ${delayMinutes} menit (kirim pukul ${sendTimeStr} WIB)...`
         );
 
-        batch.timer = setTimeout(async () => {
-            const jidList = Array.from(batch.members);
+        setTimeout(async () => {
+            const currentBatch = pendingBatches.get(groupId);
             pendingBatches.delete(groupId);
 
+            if (!currentBatch) return;
+            
+            const jidList = Array.from(currentBatch.members).filter(j => typeof j === 'string');
             if (jidList.length === 0) return;
 
             const mentionsText = jidList
                 .map(jid => `@${jid.split('@')[0]}`)
-                .join(', ');
+                .join(' ');
 
             const welcomeMessage = 
 `*#Buku Tamu New Member ORCA#*
